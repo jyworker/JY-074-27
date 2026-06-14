@@ -60,6 +60,29 @@ import org.jfree.chart3d.data.xyz.XYZSeriesCollection;
 public class JSONUtils {
 
     /**
+     * Policies for handling duplicate keys when parsing JSON data.
+     * 
+     * @since 1.3
+     */
+    public enum DuplicateKeyPolicy {
+        
+        /**
+         * Overwrite the existing value with the new value.
+         */
+        OVERWRITE,
+        
+        /**
+         * Sum the existing value and the new value.
+         */
+        SUM,
+        
+        /**
+         * Throw a {@link RuntimeException} when a duplicate key is encountered.
+         */
+        ERROR
+    }
+
+    /**
      * Parses the supplied JSON string into a {@link KeyedValues} instance.
      * <br><br>
      * Implementation note:  this method returns an instance of 
@@ -372,7 +395,7 @@ public class JSONUtils {
 
     /**
      * Parses the supplied string and (if possible) creates a 
-     * {@link KeyedValues3D} instance.
+     * {@link KeyedValues3D} instance.  Duplicate keys will trigger an error.
      * 
      * @param json  the JSON string ({@code null} not permitted).
      * 
@@ -380,10 +403,29 @@ public class JSONUtils {
      */
     public static KeyedValues3D<String, String, String, Number> 
             readKeyedValues3D(String json) {
+        return readKeyedValues3D(json, DuplicateKeyPolicy.ERROR);
+    }
+    
+    /**
+     * Parses the supplied string and (if possible) creates a 
+     * {@link KeyedValues3D} instance, using the specified policy for handling
+     * duplicate keys.
+     * 
+     * @param json  the JSON string ({@code null} not permitted).
+     * @param policy  the duplicate key policy ({@code null} not permitted).
+     * 
+     * @return A {@code KeyedValues3D} instance.
+     * 
+     * @since 1.3
+     */
+    public static KeyedValues3D<String, String, String, Number> 
+            readKeyedValues3D(String json, DuplicateKeyPolicy policy) {
+        Args.nullNotPermitted(json, "json");
+        Args.nullNotPermitted(policy, "policy");
         StringReader in = new StringReader(json);
         KeyedValues3D<String, String, String, Number> result;
         try { 
-            result = readKeyedValues3D(in);
+            result = readKeyedValues3D(in, policy);
         } catch (IOException ex) {
             // not for StringReader
             result = null;
@@ -396,6 +438,7 @@ public class JSONUtils {
      * {@link KeyedValues3D} instance.  This method will read back the data
      * written by {@link JSONUtils#writeKeyedValues3D(
      * org.jfree.chart3d.data.KeyedValues3D, java.io.Writer) }.
+     * Duplicate keys will trigger an error.
      * 
      * @param reader  the reader ({@code null} not permitted).
      * 
@@ -403,13 +446,38 @@ public class JSONUtils {
      * 
      * @throws IOException if there is an I/O problem.  
      */
-    @SuppressWarnings("unchecked")
     public static KeyedValues3D<String, String, String, Number> 
             readKeyedValues3D(Reader reader) throws IOException {
+        return readKeyedValues3D(reader, DuplicateKeyPolicy.ERROR);
+    }
+    
+    /**
+     * Parses character data from the reader and (if possible) creates a
+     * {@link KeyedValues3D} instance, using the specified policy for handling
+     * duplicate keys.  This method will read back the data written by 
+     * {@link JSONUtils#writeKeyedValues3D(
+     * org.jfree.chart3d.data.KeyedValues3D, java.io.Writer) }.
+     * 
+     * @param reader  the reader ({@code null} not permitted).
+     * @param policy  the duplicate key policy ({@code null} not permitted).
+     * 
+     * @return A {@code KeyedValues3D} instance.
+     * 
+     * @throws IOException if there is an I/O problem.
+     * 
+     * @since 1.3
+     */
+    @SuppressWarnings("unchecked")
+    public static KeyedValues3D<String, String, String, Number> 
+            readKeyedValues3D(Reader reader, DuplicateKeyPolicy policy) 
+            throws IOException {
+        Args.nullNotPermitted(reader, "reader");
+        Args.nullNotPermitted(policy, "policy");
         JSONParser parser = new JSONParser();
         try {
             Map map = (Map) parser.parse(reader, createContainerFactory());
-            StandardCategoryDataset3D result = new StandardCategoryDataset3D();
+            StandardCategoryDataset3D<String, String, String> result 
+                    = new StandardCategoryDataset3D<>();
             if (map.isEmpty()) {
                 return result;
             }
@@ -428,6 +496,7 @@ public class JSONUtils {
                             + "the format does not parse to a list.");
                 }
             }
+            checkForDuplicateRowKeys(rowKeys, policy);
             
             // read the column keys, the data is provided later in rows that
             // should have the same number of entries as the columnKeys list
@@ -443,15 +512,28 @@ public class JSONUtils {
                             + "the format does not parse to a list.");
                 }
             }
+            checkForDuplicateColumnKeys(columnKeys, policy);
             
             // the data object should be a list of data series
             Object dataObj = map.get("data");
             if (dataObj instanceof List) {
-                List<String> seriesList = (List<String>) dataObj;
+                List<?> seriesList = (List<?>) dataObj;
                 // each entry in the map has the series name as the key, and
                 // the value is a map of row data (rowKey, list of values)
+                java.util.Set<String> seenSeriesKeys = new java.util.HashSet<>();
                 for (Object seriesObj : seriesList) {
-                    processSeries(seriesObj, rowKeys, columnKeys, result);
+                    String seriesKey = extractSeriesKey(seriesObj);
+                    if (seenSeriesKeys.contains(seriesKey)) {
+                        if (policy == DuplicateKeyPolicy.ERROR) {
+                            throw new RuntimeException("Duplicate series key: " 
+                                    + seriesKey);
+                        }
+                        // for OVERWRITE and SUM, we process the series
+                        // (processSeries handles the per-value merge)
+                    }
+                    seenSeriesKeys.add(seriesKey);
+                    processSeries(seriesObj, rowKeys, columnKeys, result, 
+                            policy);
                 }
             } else { // the 'data' entry is not parsing to a list
                 if (dataObj == null) {
@@ -469,16 +551,105 @@ public class JSONUtils {
     }
     
     /**
+     * Extracts the series key from a series object.
+     * 
+     * @param seriesObj  the series object.
+     * 
+     * @return The series key as a string. 
+     */
+    @SuppressWarnings("unchecked")
+    private static String extractSeriesKey(Object seriesObj) {
+        if (!(seriesObj instanceof Map)) {
+            throw new RuntimeException("Check the 'data' section it contains "
+                    + "a series that does not parse to a map.");
+        }
+        Map seriesMap = (Map) seriesObj;
+        Object seriesKey = seriesMap.get("seriesKey");
+        return seriesKey != null ? seriesKey.toString() : null;
+    }
+    
+    /**
+     * Checks the row keys list for duplicates and handles them according to 
+     * the policy.
+     * 
+     * @param rowKeys  the row keys list.
+     * @param policy  the duplicate key policy.
+     */
+    private static void checkForDuplicateRowKeys(List<String> rowKeys, 
+            DuplicateKeyPolicy policy) {
+        java.util.Set<String> seen = new java.util.HashSet<>();
+        for (String key : rowKeys) {
+            if (seen.contains(key)) {
+                if (policy == DuplicateKeyPolicy.ERROR) {
+                    throw new RuntimeException("Duplicate row key: " + key);
+                }
+            }
+            seen.add(key);
+        }
+    }
+    
+    /**
+     * Checks the column keys list for duplicates and handles them according to
+     * the policy.
+     * 
+     * @param columnKeys  the column keys list.
+     * @param policy  the duplicate key policy.
+     */
+    private static void checkForDuplicateColumnKeys(List<String> columnKeys, 
+            DuplicateKeyPolicy policy) {
+        java.util.Set<String> seen = new java.util.HashSet<>();
+        for (String key : columnKeys) {
+            if (seen.contains(key)) {
+                if (policy == DuplicateKeyPolicy.ERROR) {
+                    throw new RuntimeException("Duplicate column key: " + key);
+                }
+            }
+            seen.add(key);
+        }
+    }
+    
+    /**
+     * Returns the existing value for the specified cell, or {@code null} if
+     * the cell does not exist (i.e., any of the keys are not found in the 
+     * dataset).
+     * 
+     * @param dataset  the dataset.
+     * @param seriesKey  the series key.
+     * @param rowKey  the row key.
+     * @param columnKey  the column key.
+     * 
+     * @return The existing value, or {@code null}.
+     */
+    private static Number getExistingValue(
+            StandardCategoryDataset3D<String, String, String> dataset,
+            String seriesKey, String rowKey, String columnKey) {
+        if (dataset.getSeriesIndex(seriesKey) < 0) {
+            return null;
+        }
+        if (dataset.getRowIndex(rowKey) < 0) {
+            return null;
+        }
+        if (dataset.getColumnIndex(columnKey) < 0) {
+            return null;
+        }
+        return dataset.getValue(seriesKey, rowKey, columnKey);
+    }
+    
+    /**
      * Processes an entry for one series.
      * 
      * @param seriesObj  the series object.
      * @param rowKeys  the expected row keys.
      * @param columnKeys  the required column keys.
+     * @param dataset  the dataset.
+     * @param policy  the duplicate key policy.
      */
+    @SuppressWarnings("unchecked")
     static <R extends Comparable<R>, C extends Comparable<C>> 
             void processSeries(Object seriesObj, List<R> rowKeys, 
             List<C> columnKeys, 
-            StandardCategoryDataset3D<String, String, String> dataset) {
+            StandardCategoryDataset3D<String, String, String> dataset,
+            DuplicateKeyPolicy policy) {
         
         if (!(seriesObj instanceof Map)) {
             throw new RuntimeException("Check the 'data' section it contains "
@@ -517,9 +688,24 @@ public class JSONUtils {
             }
             for (int c = 0; c < rowValues.size(); c++) {
                 Object columnKey = columnKeys.get(c);
-                dataset.addValue(objToDouble(rowValues.get(c)), 
-                        seriesKey.toString(), rowKey.toString(), 
-                        columnKey.toString());
+                double newValue = objToDouble(rowValues.get(c));
+                String sk = seriesKey.toString();
+                String rk = rowKey.toString();
+                String ck = columnKey.toString();
+                Number existingValue = getExistingValue(dataset, sk, rk, ck);
+                if (existingValue != null) {
+                    if (policy == DuplicateKeyPolicy.ERROR) {
+                        throw new RuntimeException("Duplicate value for series "
+                                + sk + ", row " + rk + ", column " + ck);
+                    } else if (policy == DuplicateKeyPolicy.SUM) {
+                        dataset.setValue(existingValue.doubleValue() + newValue, 
+                                sk, rk, ck);
+                    } else {
+                        dataset.setValue(newValue, sk, rk, ck);
+                    }
+                } else {
+                    dataset.addValue(newValue, sk, rk, ck);
+                }
             }
         }
     }

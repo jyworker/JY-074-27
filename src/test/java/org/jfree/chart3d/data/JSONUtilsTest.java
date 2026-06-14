@@ -35,6 +35,7 @@ package org.jfree.chart3d.data;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import org.junit.jupiter.api.Test;
 import org.jfree.chart3d.data.category.StandardCategoryDataset3D;
 import org.jfree.chart3d.data.xyz.XYZDataset;
@@ -193,6 +194,120 @@ public class JSONUtilsTest {
                 + "\"rows\": [[\"R1\", [1.0, 2.0]], [\"R2\", [3.0, 4.0]]]}, "
                 + "{\"seriesKey\": \"S2\", \"rows\": [[\"R2\", [5.0, 6.0]]]}]}";
         assertEquals(expected, JSONUtils.writeKeyedValues3D(dataset));
+    }
+    
+    @Test
+    public void checkReadKeyedValues3DDuplicateRowKeysError() {
+        String json = "{\"columnKeys\": [\"C1\", \"C2\"], \"rowKeys\": "
+                + "[\"R1\", \"R1\"], \"data\": [{\"seriesKey\": \"S1\", "
+                + "\"rows\": {\"R1\": [1.0, 2.0]}}]}";
+        RuntimeException ex = assertThrows(RuntimeException.class, () -> {
+            JSONUtils.readKeyedValues3D(json);
+        });
+        assertTrue(ex.getMessage().contains("Duplicate row key"));
+    }
+    
+    @Test
+    public void checkReadKeyedValues3DDuplicateRowKeysOverwrite() {
+        String json = "{\"columnKeys\": [\"C1\", \"C2\"], \"rowKeys\": "
+                + "[\"R1\", \"R1\"], \"data\": [{\"seriesKey\": \"S1\", "
+                + "\"rows\": {\"R1\": [1.0, 2.0]}}]}";
+        KeyedValues3D<String, String, String, ? extends Number> dkv3d 
+                = JSONUtils.readKeyedValues3D(json, 
+                        JSONUtils.DuplicateKeyPolicy.OVERWRITE);
+        assertEquals(1, dkv3d.getRowCount());
+        assertEquals("R1", dkv3d.getRowKey(0));
+    }
+    
+    @Test
+    public void checkReadKeyedValues3DDuplicateRowKeysSum() {
+        String json = "{\"columnKeys\": [\"C1\", \"C2\"], \"rowKeys\": "
+                + "[\"R1\", \"R1\"], \"data\": [{\"seriesKey\": \"S1\", "
+                + "\"rows\": {\"R1\": [1.0, 2.0]}}]}";
+        KeyedValues3D<String, String, String, ? extends Number> dkv3d 
+                = JSONUtils.readKeyedValues3D(json, 
+                        JSONUtils.DuplicateKeyPolicy.SUM);
+        assertEquals(1, dkv3d.getRowCount());
+        assertEquals("R1", dkv3d.getRowKey(0));
+    }
+    
+    @Test
+    public void checkReadKeyedValues3DDuplicateColumnKeysError() {
+        String json = "{\"columnKeys\": [\"C1\", \"C1\"], \"rowKeys\": "
+                + "[\"R1\", \"R2\"], \"data\": [{\"seriesKey\": \"S1\", "
+                + "\"rows\": {\"R1\": [1.0, 2.0]}}]}";
+        RuntimeException ex = assertThrows(RuntimeException.class, () -> {
+            JSONUtils.readKeyedValues3D(json);
+        });
+        assertTrue(ex.getMessage().contains("Duplicate column key"));
+    }
+    
+    @Test
+    public void checkReadKeyedValues3DDuplicateColumnKeysOverwrite() {
+        String json = "{\"columnKeys\": [\"C1\", \"C1\"], \"rowKeys\": "
+                + "[\"R1\"], \"data\": [{\"seriesKey\": \"S1\", "
+                + "\"rows\": {\"R1\": [1.0, 2.0]}}]}";
+        KeyedValues3D<String, String, String, ? extends Number> dkv3d 
+                = JSONUtils.readKeyedValues3D(json, 
+                        JSONUtils.DuplicateKeyPolicy.OVERWRITE);
+        assertEquals(1, dkv3d.getColumnCount());
+        assertEquals("C1", dkv3d.getColumnKey(0));
+    }
+    
+    @Test
+    public void checkReadKeyedValues3DDuplicateSeriesKeyError() {
+        String json = "{\"columnKeys\": [\"C1\", \"C2\"], \"rowKeys\": "
+                + "[\"R1\", \"R2\"], \"data\": [{\"seriesKey\": \"S1\", "
+                + "\"rows\": {\"R1\": [1.0, 2.0]}}, "
+                + "{\"seriesKey\": \"S1\", \"rows\": {\"R2\": [3.0, 4.0]}}]}";
+        RuntimeException ex = assertThrows(RuntimeException.class, () -> {
+            JSONUtils.readKeyedValues3D(json);
+        });
+        assertTrue(ex.getMessage().contains("Duplicate series key"));
+    }
+    
+    @Test
+    public void checkReadKeyedValues3DDuplicateSeriesKeyOverwrite() {
+        String json = "{\"columnKeys\": [\"C1\", \"C2\"], \"rowKeys\": "
+                + "[\"R1\", \"R2\"], \"data\": [{\"seriesKey\": \"S1\", "
+                + "\"rows\": {\"R1\": [1.0, 2.0], \"R2\": [3.0, 4.0]}}, "
+                + "{\"seriesKey\": \"S1\", \"rows\": {\"R2\": [5.0, 6.0]}}]}";
+        KeyedValues3D<String, String, String, ? extends Number> dkv3d 
+                = JSONUtils.readKeyedValues3D(json, 
+                        JSONUtils.DuplicateKeyPolicy.OVERWRITE);
+        assertEquals(1, dkv3d.getSeriesCount());
+        assertEquals("S1", dkv3d.getSeriesKey(0));
+        assertEquals(5.0, dkv3d.getValue("S1", "R2", "C1"));
+        assertEquals(6.0, dkv3d.getValue("S1", "R2", "C2"));
+        assertEquals(1.0, dkv3d.getValue("S1", "R1", "C1"));
+        assertEquals(2.0, dkv3d.getValue("S1", "R1", "C2"));
+    }
+    
+    @Test
+    public void checkReadKeyedValues3DDuplicateSeriesKeySum() {
+        String json = "{\"columnKeys\": [\"C1\", \"C2\"], \"rowKeys\": "
+                + "[\"R1\", \"R2\"], \"data\": [{\"seriesKey\": \"S1\", "
+                + "\"rows\": {\"R1\": [1.0, 2.0], \"R2\": [3.0, 4.0]}}, "
+                + "{\"seriesKey\": \"S1\", \"rows\": {\"R2\": [5.0, 6.0]}}]}";
+        KeyedValues3D<String, String, String, ? extends Number> dkv3d 
+                = JSONUtils.readKeyedValues3D(json, 
+                        JSONUtils.DuplicateKeyPolicy.SUM);
+        assertEquals(1, dkv3d.getSeriesCount());
+        assertEquals("S1", dkv3d.getSeriesKey(0));
+        assertEquals(8.0, dkv3d.getValue("S1", "R2", "C1"));
+        assertEquals(10.0, dkv3d.getValue("S1", "R2", "C2"));
+        assertEquals(1.0, dkv3d.getValue("S1", "R1", "C1"));
+        assertEquals(2.0, dkv3d.getValue("S1", "R1", "C2"));
+    }
+    
+    @Test
+    public void checkReadKeyedValues3DDefaultPolicyIsError() {
+        String json = "{\"columnKeys\": [\"C1\"], \"rowKeys\": "
+                + "[\"R1\", \"R1\"], \"data\": []}";
+        RuntimeException ex = assertThrows(RuntimeException.class, () -> {
+            JSONUtils.readKeyedValues3D(json);
+        });
+        assertTrue(ex.getMessage().contains("Duplicate row key"));
     }
     
     private static final double EPSILON = 0.0000001;
